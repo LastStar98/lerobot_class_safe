@@ -11,12 +11,11 @@
 
 import time
 import os
-import signal
-import sys
 
 from lerobot.teleoperators.so_leader import SOLeader
 from lerobot.teleoperators.so_leader.config_so_leader import SOLeaderTeleopConfig
 from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
+from common import connect_device, get_pos, home_pose, move_to_pose, print_config
 
 LEADER_PORT = os.getenv("LEADER_PORT", "/dev/ttyACM1")
 LEADER_ID = os.getenv("LEADER_ID", "my_leader_arm")
@@ -26,21 +25,27 @@ FOLLOWER_ID = os.getenv("FOLLOWER_ID", "my_follower_arm")
 APPROACH_SECS = 5.0   # 초기 접근 시간 (길수록 안전)
 APPROACH_HZ = 50      # 접근 중 제어 주기
 TRACK_HZ = 50         # 추종 중 제어 주기
-MAX_STEP_DEG = 3.0    # 한 틱에 팔로워가 움직일 수 있는 최대 각도 (안전 속도 제한)
+MAX_DEG_PER_SEC = 150.0
+MAX_GRIPPER_PER_SEC = 150.0
 BIG_DIFF_THRESHOLD = 20.0  # 시작 시 경고할 관절 차이 (degrees)
 
+MAX_SPEED = {
+    "shoulder_pan.pos": MAX_DEG_PER_SEC,
+    "shoulder_lift.pos": MAX_DEG_PER_SEC,
+    "elbow_flex.pos": MAX_DEG_PER_SEC,
+    "wrist_flex.pos": MAX_DEG_PER_SEC,
+    "wrist_roll.pos": MAX_DEG_PER_SEC,
+    "gripper.pos": MAX_GRIPPER_PER_SEC,
+}
 
-def get_pos(robot):
-    obs = robot.get_observation()
-    return {k: v for k, v in obs.items() if k.endswith(".pos")}
 
-
-def clamp_delta(current, target, max_step):
+def clamp_delta(current, target, max_steps):
     """팔로워 급발진 방지: 한 틱당 최대 변화량 제한."""
     out = {}
     for k, t in target.items():
         c = current[k]
         diff = t - c
+        max_step = max_steps[k]
         if abs(diff) > max_step:
             out[k] = c + max_step * (1 if diff > 0 else -1)
         else:
@@ -49,18 +54,18 @@ def clamp_delta(current, target, max_step):
 
 
 def main():
+    print_config("config", [
+        ("LEADER_PORT", LEADER_PORT),
+        ("LEADER_ID", LEADER_ID),
+        ("FOLLOWER_PORT", FOLLOWER_PORT),
+        ("FOLLOWER_ID", FOLLOWER_ID),
+    ])
     print("[연결 중...]")
     leader = SOLeader(SOLeaderTeleopConfig(port=LEADER_PORT, id=LEADER_ID))
     follower = SOFollower(SOFollowerRobotConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, use_degrees=True))
-    leader.bus.connect()
+    connect_device(leader)
     follower.connect()
     print("[연결 완료]")
-
-    # Ctrl+C 시 안전 종료
-    stopped = {"flag": False}
-    def stop_handler(*_):
-        stopped["flag"] = True
-    signal.signal(signal.SIGINT, stop_handler)
 
     try:
         # 시작 시 위치 비교
@@ -95,8 +100,6 @@ def main():
         steps = int(APPROACH_SECS * APPROACH_HZ)
         start = dict(follower_pos)
         for i in range(1, steps + 1):
-            if stopped["flag"]:
-                break
             leader_now = get_leader_degrees()
             alpha = i / steps
             intermediate = {k: start[k] + (leader_now[k] - start[k]) * alpha
@@ -104,17 +107,15 @@ def main():
             follower.send_action(intermediate)
             time.sleep(1.0 / APPROACH_HZ)
 
-        if stopped["flag"]:
-            raise KeyboardInterrupt
-
         # 단계 2: 실시간 추종. 매 틱마다 최대 변화량을 제한해 급격한 목표 이동을 막는다.
         print("\n[실시간 추종 시작 — Ctrl+C로 중단]")
         dt = 1.0 / TRACK_HZ
-        while not stopped["flag"]:
+        max_steps = {name: speed * dt for name, speed in MAX_SPEED.items()}
+        while True:
             t0 = time.perf_counter()
             leader_now = get_leader_degrees()
             follower_now = get_pos(follower)
-            safe_goal = clamp_delta(follower_now, leader_now, MAX_STEP_DEG)
+            safe_goal = clamp_delta(follower_now, leader_now, max_steps)
             follower.send_action(safe_goal)
             elapsed = time.perf_counter() - t0
             if elapsed < dt:
@@ -123,7 +124,15 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
-        print("\n[종료 중 — 토크 해제]")
+        print("\n[Moving follower to safe home pose]")
+        try:
+            move_to_pose(follower, home_pose(), duration=3.0, steps=90)
+            time.sleep(0.5)
+        except KeyboardInterrupt:
+            print("[home move interrupted]")
+        except Exception as exc:
+            print(f"[home move skipped: {exc}]")
+        print("[종료 중 — 토크 해제]")
         leader.bus.disconnect(disable_torque=False)
         follower.disconnect()
         print("[완료]")

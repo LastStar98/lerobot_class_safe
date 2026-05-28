@@ -18,6 +18,7 @@ import termios
 import time
 import tty
 from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
+from common import JOINTS, home_pose, move_to_pose, print_config
 
 PORT = os.getenv("FOLLOWER_PORT", "/dev/ttyACM0")
 ROBOT_ID = os.getenv("FOLLOWER_ID", "my_follower_arm")
@@ -26,26 +27,9 @@ STEP_DEG = 3.0       # 관절 이동량 (도)
 STEP_GRIP = 5.0      # gripper 이동량 (0~100 범위)
 RANGE_SHRINK = 0.10  # 가동범위 축소 비율 (10% = 양 끝에서 5%씩 줄임)
 
-JOINTS = [
-    "shoulder_pan",
-    "shoulder_lift",
-    "elbow_flex",
-    "wrist_flex",
-    "wrist_roll",
-    "gripper",
-]
-
-HOME_POS = {
-    "shoulder_pan": 0.3,
-    "shoulder_lift": -36.0,
-    "elbow_flex": 36.2,
-    "wrist_flex": -41.7,
-    "wrist_roll": -0.1,
-    "gripper": 2.7,
-}
-
 # 캘리브레이션 값을 직접 덮어쓰는 수동 한계 (degrees, gripper는 0~100)
 # None이면 캘리브레이션 기반 값 사용. 값을 주면 그 값이 그대로 한계가 됨.
+# wrist_flex override is for this specific arm only. Remove it after recalibration.
 MANUAL_LIMITS = {
     "wrist_flex": (0.0, 182.0),  # 하한 0도, 상한 182도
 }
@@ -102,6 +86,10 @@ def main():
     config = SOFollowerRobotConfig(port=PORT, id=ROBOT_ID, use_degrees=True)
     robot = SOFollower(config)
 
+    print_config("config", [
+        ("FOLLOWER_PORT", PORT),
+        ("FOLLOWER_ID", ROBOT_ID),
+    ])
     print("[연결 중...]")
     robot.connect()
     print("[연결 완료]\n")
@@ -159,22 +147,12 @@ def main():
             elif ch == "h":
                 # 사용자 정의 홈 자세로 천천히 이동 (선형 보간)
                 print("\n[홈 자세로 천천히 이동 중...]")
-                start = dict(target)
-                goal = {}
-                for name in JOINTS:
-                    lo, hi = limits[name]
-                    goal[f"{name}.pos"] = max(lo, min(hi, HOME_POS[name]))
+                goal = home_pose(limits)
 
                 HOME_DURATION = 1.0  # 초 (기본 ~1초의 3배)
                 HOME_STEPS = 100
-                dt = HOME_DURATION / HOME_STEPS
-                for i in range(1, HOME_STEPS + 1):
-                    alpha = i / HOME_STEPS
-                    for name in JOINTS:
-                        key = f"{name}.pos"
-                        target[key] = start[key] + (goal[key] - start[key]) * alpha
-                    robot.send_action(target)
-                    time.sleep(dt)
+                if move_to_pose(robot, goal, duration=HOME_DURATION, steps=HOME_STEPS):
+                    target.update(goal)
                 print_status(selected, target)
 
             elif ch == "r":
@@ -186,6 +164,14 @@ def main():
                 print_status(selected, target)
 
     finally:
+        print("\n[Moving to safe home pose]")
+        try:
+            move_to_pose(robot, home_pose(limits), duration=3.0, steps=90)
+            time.sleep(0.5)
+        except KeyboardInterrupt:
+            print("[home move interrupted]")
+        except Exception as exc:
+            print(f"[home move skipped: {exc}]")
         print("\n[연결 해제 중...]")
         robot.disconnect()
         print("[완료]")

@@ -9,6 +9,7 @@
 import os
 import time
 from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
+from common import print_config
 
 PORT = os.getenv("FOLLOWER_PORT", "/dev/ttyACM0")
 ROBOT_ID = os.getenv("FOLLOWER_ID", "my_follower_arm")
@@ -18,6 +19,10 @@ def main():
     config = SOFollowerRobotConfig(port=PORT, id=ROBOT_ID, use_degrees=True)
     robot = SOFollower(config)
 
+    print_config("config", [
+        ("FOLLOWER_PORT", PORT),
+        ("FOLLOWER_ID", ROBOT_ID),
+    ])
     print("[연결 중...]")
     robot.connect()
     print("[연결 완료]\n")

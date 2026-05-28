@@ -18,11 +18,13 @@ from lerobot.teleoperators.so_leader import SOLeader
 from lerobot.teleoperators.so_leader.config_so_leader import SOLeaderTeleopConfig
 from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
 from lerobot.motors import MotorCalibration
+from common import connect_device, print_config, timestamped_backup
 
 LEADER_PORT = os.getenv("LEADER_PORT", "/dev/ttyACM1")
 LEADER_ID = os.getenv("LEADER_ID", "my_leader_arm")
 FOLLOWER_PORT = os.getenv("FOLLOWER_PORT", "/dev/ttyACM0")
 FOLLOWER_ID = os.getenv("FOLLOWER_ID", "my_follower_arm")
+HOMING_OFFSET_LIMIT = 2047  # STS3215 sign-magnitude 12-bit range.
 
 
 def main():
@@ -32,20 +34,30 @@ def main():
     print("\n두 팔을 손으로 같은 자세로 잡으세요 (예: 둘 다 홈 자세).")
     print("정확히 같은 각도일수록 결과가 정확합니다.")
     input("\n준비되면 Enter... ")
+    print_config("config", [
+        ("LEADER_PORT", LEADER_PORT),
+        ("LEADER_ID", LEADER_ID),
+        ("FOLLOWER_PORT", FOLLOWER_PORT),
+        ("FOLLOWER_ID", FOLLOWER_ID),
+    ])
+    lp = Path.home() / f".cache/huggingface/lerobot/calibration/teleoperators/so_leader/{LEADER_ID}.json"
+    if not lp.exists():
+        print(f"Calibration file not found: {lp}")
+        return 1
 
     leader = SOLeader(SOLeaderTeleopConfig(port=LEADER_PORT, id=LEADER_ID))
-    leader.bus.connect()
+    connect_device(leader)
     follower = SOFollower(SOFollowerRobotConfig(port=FOLLOWER_PORT, id=FOLLOWER_ID, use_degrees=True))
-    follower.bus.connect()
+    connect_device(follower)
 
     # 현재 위치 읽기 (raw, 이미 homing_offset 적용됨)
     l_pos = {n: leader.bus.read("Present_Position", n, normalize=False) for n in leader.bus.motors}
     f_pos = {n: follower.bus.read("Present_Position", n, normalize=False) for n in follower.bus.motors}
 
     # 리더 캘리브 로드
-    lp = Path.home() / f".cache/huggingface/lerobot/calibration/teleoperators/so_leader/{LEADER_ID}.json"
     # 백업
-    (lp.parent / f"{LEADER_ID}.json.pre_align.bak").write_text(lp.read_text())
+    backup = timestamped_backup(lp, "pre_align")
+    print(f"[백업] {backup}")
     lc = json.loads(lp.read_text())
 
     print("\n[정렬 결과]")
@@ -54,8 +66,7 @@ def main():
         delta = l_pos[name] - f_pos[name]
         old_ho = lc[name]["homing_offset"]
         new_ho = old_ho + delta
-        # Homing_Offset 범위는 ±2047 (sign-magnitude 12bit)
-        if abs(new_ho) > 2047:
+        if abs(new_ho) > HOMING_OFFSET_LIMIT:
             print(f"{name:<15} {l_pos[name]:>7} {f_pos[name]:>7} {delta:>+7} "
                   f"{old_ho:>7} {new_ho:>7}  [!] 범위 초과, 유지")
             continue

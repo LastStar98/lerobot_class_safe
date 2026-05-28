@@ -10,10 +10,10 @@ homing_offset은 유지. 다른 관절 캘리브레이션도 건드리지 않음
 import json
 import os
 import sys
-import time
 from pathlib import Path
 
 from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
+from common import print_config, timestamped_backup
 
 PORT = os.getenv("FOLLOWER_PORT", "/dev/ttyACM0")
 ROBOT_ID = os.getenv("FOLLOWER_ID", "my_follower_arm")
@@ -27,10 +27,18 @@ def main():
         return 1
 
     target = sys.argv[1]
+    print_config("config", [
+        ("FOLLOWER_PORT", PORT),
+        ("FOLLOWER_ID", ROBOT_ID),
+        ("CAL_PATH", CAL_PATH),
+    ])
+
+    if not CAL_PATH.exists():
+        print(f"Calibration file not found: {CAL_PATH}")
+        return 1
 
     # 백업
-    backup = CAL_PATH.with_suffix(".json.bak")
-    backup.write_text(CAL_PATH.read_text())
+    backup = timestamped_backup(CAL_PATH, "recal")
     print(f"[백업] {backup}")
 
     config = SOFollowerRobotConfig(port=PORT, id=ROBOT_ID, use_degrees=True)

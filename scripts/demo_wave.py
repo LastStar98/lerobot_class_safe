@@ -9,6 +9,7 @@ import math
 import os
 import time
 from lerobot.robots.so_follower import SOFollower, SOFollowerRobotConfig
+from common import HOME_POS, move_to_pose, print_config
 
 PORT = os.getenv("FOLLOWER_PORT", "/dev/ttyACM0")
 ROBOT_ID = os.getenv("FOLLOWER_ID", "my_follower_arm")
@@ -16,19 +17,8 @@ DURATION = 15.0     # 총 재생 시간 (초)
 FPS = 30
 RANGE_USE = 0.5     # 가동범위의 50%만 사용
 
-# 안정적인 쉬는 자세 (teleop_keyboard.py의 HOME_POS와 동일)
-HOME_POS = {
-    "shoulder_pan": 0.3,
-    "shoulder_lift": -36.0,
-    "elbow_flex": 36.2,
-    "wrist_flex": -41.7,
-    "wrist_roll": -0.1,
-    "gripper": 2.7,
-}
-
-
 def compute_amplitudes(robot):
-    """각 관절의 캘리브레이션 중심과 amplitude 계산."""
+    """Use HOME_POS as the repeatable base pose and keep motion inside limits."""
     MAX_RES = 4095
     amps = {}
     for name, cal in robot.bus.calibration.items():
@@ -38,37 +28,29 @@ def compute_amplitudes(robot):
         else:
             lo = (cal.range_min - mid) * 360 / MAX_RES
             hi = (cal.range_max - mid) * 360 / MAX_RES
-        center = (lo + hi) / 2
-        amp = (hi - lo) / 2 * RANGE_USE
-        amps[name] = (center, amp)
+        base = max(lo, min(hi, HOME_POS[name]))
+        amp = max(0.0, min(base - lo, hi - base) * RANGE_USE)
+        amps[name] = (base, amp)
     return amps
-
-
-def approach(robot, target, duration=3.0, steps=90):
-    """현재 위치에서 target까지 부드럽게 이동."""
-    obs = robot.get_observation()
-    start = {k: v for k, v in obs.items() if k.endswith(".pos")}
-    for i in range(1, steps + 1):
-        a = i / steps
-        inter = {k: start[k] + (target[k] - start[k]) * a for k in start}
-        robot.send_action(inter)
-        time.sleep(duration / steps)
-
 
 def main():
     config = SOFollowerRobotConfig(port=PORT, id=ROBOT_ID, use_degrees=True)
     robot = SOFollower(config)
+    print_config("config", [
+        ("FOLLOWER_PORT", PORT),
+        ("FOLLOWER_ID", ROBOT_ID),
+    ])
     robot.connect()
 
     amps = compute_amplitudes(robot)
     print("각 관절 동작:")
     for name, (c, a) in amps.items():
-        print(f"  {name}: center={c:+.1f}, amplitude=±{a:.1f}")
+        print(f"  {name}: base={c:+.1f}, amplitude=±{a:.1f}")
 
-    # 중앙 자세로 부드럽게 이동
-    center_pose = {f"{n}.pos": c for n, (c, _) in amps.items()}
-    print("\n[중앙 자세로 이동 3초]")
-    approach(robot, center_pose, duration=3.0)
+    # Move to the same pose used at shutdown so repeated demos start cleanly.
+    rest_pose = {f"{n}.pos": base for n, (base, _) in amps.items()}
+    print("\n[rest pose move 3s]")
+    move_to_pose(robot, rest_pose, duration=3.0, steps=90)
     time.sleep(1.0)
 
     # 웨이브: 각 관절마다 다른 위상으로 사인파 움직임
@@ -105,9 +87,8 @@ def main():
             robot.send_action(action)
             time.sleep(dt)
     finally:
-        print("\n[쉬는 자세로 복귀]")
-        home_pose = {f"{n}.pos": HOME_POS[n] for n in HOME_POS}
-        approach(robot, home_pose, duration=3.0)
+        print("\n[rest pose return]")
+        move_to_pose(robot, rest_pose, duration=3.0, steps=90)
         time.sleep(0.5)  # 토크 꺼지기 전 안정화
         robot.disconnect()
         print("[완료]")
